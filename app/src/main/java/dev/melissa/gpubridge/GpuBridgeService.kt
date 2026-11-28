@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -202,8 +201,15 @@ class GpuBridgeService : Service() {
             } finally {
                 descriptor.close()
             }
-            val success = result.startsWith("VIDEO BENCHMARK: CONCLUÍDO") && outputFile.isFile
-            writeResponse(output, success, "$originalName\n$result", if (success) outputFile else null)
+            val outputSize = if (outputFile.isFile) outputFile.length() else 0L
+            val success = result.startsWith("VIDEO BENCHMARK: CONCLUÍDO") &&
+                outputSize in 1..MAX_INPUT_BYTES
+            val message = if (outputSize > MAX_INPUT_BYTES) {
+                "$originalName\n$result\nArquivo de saída excede o limite de 1 GiB."
+            } else {
+                "$originalName\n$result"
+            }
+            writeResponse(output, success, message, if (success) outputFile else null)
         } finally {
             inputFile.delete()
             outputFile.delete()
