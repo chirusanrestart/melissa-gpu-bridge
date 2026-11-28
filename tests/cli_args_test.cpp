@@ -32,7 +32,7 @@ int main() {
     const Options info = parse({"info"});
     expect(info.ok && info.command == Command::Info && !info.json, "info command");
     const Options infoJson = parse({"info", "--json"});
-    expect(infoJson.ok && info.command == Command::Info && infoJson.json, "info JSON flag");
+    expect(infoJson.ok && infoJson.command == Command::Info && infoJson.json, "info JSON flag");
     const Options devices = parse({"devices"});
     expect(devices.ok && devices.command == Command::Devices, "devices command");
     const Options testDefault = parse({"test"});
