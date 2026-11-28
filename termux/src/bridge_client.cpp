@@ -9,6 +9,7 @@
 #include <limits>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -23,7 +24,7 @@ constexpr std::uint32_t kMaxMessageBytes = 1'048'576U;
 bool sendAll(int fd, const void* data, std::size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
     while (size > 0) {
-        const ssize_t sent = ::send(fd, bytes, size, 0);
+        const ssize_t sent = ::send(fd, bytes, size, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;
         if (sent <= 0) return false;
         bytes += sent;
