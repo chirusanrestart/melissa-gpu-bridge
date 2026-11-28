@@ -1,90 +1,74 @@
 # Melissa GPU Bridge
 
-Diagnóstico Vulkan nativo para Android, com execução de Compute Shader no app e uma interface de linha de comando independente para Termux.
+Ponte local de processamento entre o Termux e o aplicativo Android Melissa GPU Bridge.
 
 ## Arquitetura
 
-- **App Android:** interface Kotlin para diagnóstico do dispositivo e execução do teste Vulkan Compute.
-- **Núcleo compartilhado:** C++17 com Vulkan, usado tanto pelo app via JNI quanto pelo executável do Termux.
-- **Termux CLI:** executável nativo `mgpu`; não precisa deixar o app Android aberto.
-- **Shaders:** `vector.comp` é compilado para SPIR-V no GitHub Actions e embutido no binário.
-- **Drivers:** o projeto usa o loader e o driver Vulkan fornecidos pelo Android. Nenhum driver de fabricante é empacotado.
+- **Termux:** cliente leve. Envia comandos e arquivos para o aplicativo; não inicializa Vulkan nem executa FFmpeg.
+- **App Android:** mantém um serviço em primeiro plano, recebe tarefas somente por loopback (\`127.0.0.1\`), executa Vulkan/FFmpeg e devolve o resultado.
+- **Núcleo nativo:** C++17 + Vulkan + FFmpeg dentro do processo do aplicativo.
+- **Autenticação:** token aleatório de 256 bits gerado pelo app. O CLI guarda o token em \`~/.config/mgpu/token\` com permissão \`0600\`.
+- **Transferência:** protocolo binário versionado, com limites de tamanho e comandos allow-listed. Nenhum comando shell arbitrário é aceito.
 
-O teste executa `output = input * 2 + 1` em um buffer de floats e valida cada elemento retornado.
+O serviço escuta somente em \`127.0.0.1:43821\`; não expõe uma interface de rede externa.
 
-## Comandos do Termux
+## Instalar
 
-```bash
+1. Baixe o artefato **melissa-gpu-bridge-ffmpeg-vulkan-debug** para instalar o APK.
+2. Baixe o artefato **melissa-gpu-bridge-termux** e extraia o ZIP no Termux.
+3. Instale o cliente:
+
+   \`\`\`bash
+   bash install.sh
+   \`\`\`
+
+4. Abra o aplicativo Melissa GPU Bridge. Ele inicia o serviço em primeiro plano e mostra um token de pareamento. Toque no cartão do token para copiá-lo.
+5. No Termux, cole o token:
+
+   \`\`\`bash
+   mgpu pair COLE_O_TOKEN_AQUI
+   \`\`\`
+
+O token é salvo localmente em \`~/.config/mgpu/token\`. Não é necessário instalar \`vulkan-loader-android\` no Termux: somente o processo Android do aplicativo acessa Vulkan.
+
+## Comandos
+
+\`\`\`bash
 mgpu info
 mgpu devices
 mgpu test
 mgpu test 1048576
 mgpu test 1048576 --json
 mgpu bench
-```
+mgpu resize-video entrada.mp4 saida.mp4 720
+\`\`\`
 
-- `info`: mostra a disponibilidade do Vulkan e as propriedades da GPU.
-- `devices`: lista os dispositivos Vulkan encontrados.
-- `test [quantidade]`: executa o Compute Shader com 1 a 1.048.576 elementos. O padrão é 256.
-- `bench`: executa os tamanhos 256, 4K, 64K, 256K e 1M, em sequência.
-- `--json`: retorna o resultado em JSON para uso por scripts.
+- \`info\` / \`devices\`: solicita ao app as informações Vulkan.
+- \`test [quantidade]\`: solicita ao app o teste Compute Shader, de 1 a 1.048.576 elementos.
+- \`bench\`: solicita ao app os presets 256, 4K, 64K, 256K e 1M.
+- \`resize-video ENTRADA SAÍDA [ALTURA]\`: envia o vídeo ao app, que executa o pipeline FFmpeg + Vulkan e devolve o MP4. A altura padrão é 480; valores pares de 144 a 2160 são aceitos.
+- \`--json\`: retorna o status e a mensagem em JSON.
 
-Entradas inválidas são rejeitadas antes da inicialização do Vulkan. O CLI retorna código de saída diferente de zero quando a inicialização Vulkan ou a validação do Compute falha.
+O limite atual de transferência de entrada e saída é 1 GiB por arquivo. O serviço processa uma tarefa por vez para evitar concorrência no pipeline FFmpeg.
 
-## Instalar no Termux
+## Serviço em segundo plano
 
-1. Abra o repositório no GitHub e entre em **Actions**.
-2. Abra a execução do workflow associada ao PR **Add native Vulkan compute shader test**.
-3. Baixe o artefato **melissa-gpu-bridge-termux** e extraia o ZIP.
-4. No Termux, instale o loader Android e o utilitário de extração:
+O serviço é iniciado quando o aplicativo é aberto e mantém uma notificação persistente enquanto está ativo. Fechar a tela do app não encerra o serviço. Se o Android encerrar o processo ou o usuário forçar a parada do aplicativo, abra o app novamente antes de enviar novas tarefas.
 
-   ```bash
-   pkg update
-   pkg install vulkan-loader-android unzip
-   ```
+## Testes de host
 
-5. Entre na pasta extraída e execute o instalador:
-
-   ```bash
-   cd /caminho/da/pasta-extraida
-   bash install.sh
-   ```
-
-6. Confira o dispositivo:
-
-   ```bash
-   mgpu info
-   mgpu test 1048576
-   ```
-
-O instalador escolhe automaticamente o binário correspondente à arquitetura do ambiente Termux (`aarch64` ou `arm`) e copia o executável para `$PREFIX/bin/mgpu`. Não exige root.
-
-## Requisitos e limitações
-
-- Android com suporte Vulkan e uma fila que exponha `VK_QUEUE_COMPUTE_BIT`.
-- Termux compatível com ARM64 (`aarch64`) ou ARMv7 (`arm`).
-- Pacote `vulkan-loader-android` instalado no Termux para expor o loader Vulkan do sistema Android.
-- O dispositivo precisa permitir que o loader do Android alcance um driver que exponha Compute. A presença do loader, por si só, não garante que a GPU tenha uma fila Compute disponível.
-- O heap local informado pelo Vulkan é uma propriedade anunciada pelo driver, não uma confirmação de RAM dedicada.
-
-## Compilar localmente
-
-Para o APK, abra o projeto no Android Studio ou execute:
-
-```bash
-./gradlew assembleDebug
-```
-
-Para executar os testes do parser e do CLI no host:
-
-```bash
+\`\`\`bash
 cmake -S termux -B build/cli-host -DBUILD_TESTING=ON
 cmake --build build/cli-host --parallel
 ctest --test-dir build/cli-host --output-on-failure
-```
+\`\`\`
 
-Os executáveis Termux são compilados no GitHub Actions com Android NDK 27.2.12479018 para `armeabi-v7a` e `arm64-v8a`.
+O GitHub Actions compila o APK e os clientes Termux para ARMv7 e ARM64.
 
-## Segurança
+## Segurança e limitações
 
-O CLI aceita apenas comandos e opções explicitamente definidos. Ele não recebe nem executa comandos shell arbitrários. O binário depende do loader Vulkan do sistema Android e não instala, substitui ou altera drivers do dispositivo.
+- O servidor aceita somente conexões locais em loopback.
+- O token é comparado antes de qualquer operação.
+- Somente as operações \`info\`, \`test\`, \`bench\` e \`resize-video\` são aceitas.
+- O serviço não executa comandos de shell recebidos do Termux.
+- O processamento de vídeo usa a implementação FFmpeg já incluída no app; o Termux apenas transfere o arquivo e recebe o resultado.
