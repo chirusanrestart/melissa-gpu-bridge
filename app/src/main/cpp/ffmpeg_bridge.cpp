@@ -19,6 +19,7 @@ extern "C" {
 #include <libavutil/avutil.h>
 #include <libavutil/error.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 }
 
@@ -77,6 +78,9 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
     bool headerWritten = false;
     std::vector<int> outputStreamMap;
     std::int64_t processed = 0;
+    std::int64_t processedChunks = 0;
+    int pendingChunkFrames = 0;
+    int framesPerChunk = 1;
     double sourceFps = 30.0;
     std::int64_t totalFrames = 0;
     std::string failure;
@@ -115,6 +119,8 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
         if (!fallbackReason.empty())
             summary << "\nMotivo do fallback Vulkan: " << fallbackReason;
         summary << "\nQuadros processados: " << processed
+                << "\nLotes processados: " << processedChunks
+                << "\nFrames por lote: até " << framesPerChunk
                 << "\nResolução de saída: arquivo MP4"
                 << "\nFPS médio: " << gFps.load()
                 << "\nVelocidade média: " << gSpeed.load() << "x"
@@ -183,6 +189,21 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
     outputWidth = (outputWidth + 1) & ~1;
     if (decoder->width <= 0 || decoder->height <= 0 || outputWidth <= 0)
         return finish("Dimensões do vídeo de entrada inválidas.", false);
+
+    // Batch a bounded amount of decoded input frames before draining the filter graph.
+    // The memory budget adapts to the source resolution so large frames do not
+    // create an excessive queue on memory-constrained Android devices.
+    constexpr std::int64_t kChunkMemoryBudget = 32LL * 1024LL * 1024LL;
+    constexpr int kMaxFramesPerChunk = 8;
+    const int frameBufferSize = av_image_get_buffer_size(
+        decoder->pix_fmt, decoder->width, decoder->height, 1
+    );
+    if (frameBufferSize > 0) {
+        const auto estimatedFrames = static_cast<int>(
+            kChunkMemoryBudget / static_cast<std::int64_t>(frameBufferSize)
+        );
+        framesPerChunk = std::clamp(estimatedFrames, 1, kMaxFramesPerChunk);
+    }
 
     result = av_hwdevice_ctx_create(&hwDevice, AV_HWDEVICE_TYPE_VULKAN, nullptr, nullptr, 0);
     if (result < 0)
@@ -410,6 +431,15 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
         }
     };
 
+    auto flushVideoChunk = [&]() -> int {
+        if (pendingChunkFrames == 0) return 0;
+        const int ret = submitFiltered();
+        if (ret < 0) return ret;
+        pendingChunkFrames = 0;
+        ++processedChunks;
+        return 0;
+    };
+
     while ((result = av_read_frame(input, packet)) >= 0) {
         if (packet->stream_index == videoIndex) {
             result = avcodec_send_packet(decoder, packet);
@@ -420,9 +450,12 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
                     decoded->pts = decoded->best_effort_timestamp;
                 result = av_buffersrc_add_frame_flags(source, decoded, AV_BUFFERSRC_FLAG_KEEP_REF);
                 av_frame_unref(decoded);
-                if (result < 0) return finish("Falha ao enviar frame ao Vulkan: " + ffError(result), false);
-                result = submitFiltered();
-                if (result < 0) return finish("Falha no processamento/codificação: " + ffError(result), false);
+                if (result < 0) return finish("Falha ao enviar frame ao filtro: " + ffError(result), false);
+                ++pendingChunkFrames;
+                if (pendingChunkFrames >= framesPerChunk) {
+                    result = flushVideoChunk();
+                    if (result < 0) return finish("Falha no processamento/codificação do lote: " + ffError(result), false);
+                }
             }
             if (result != AVERROR(EAGAIN) && result != AVERROR_EOF)
                 return finish("Falha ao decodificar frame: " + ffError(result), false);
@@ -454,11 +487,17 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
         result = av_buffersrc_add_frame_flags(source, decoded, AV_BUFFERSRC_FLAG_KEEP_REF);
         av_frame_unref(decoded);
         if (result < 0) return finish("Falha ao enviar frame final: " + ffError(result), false);
-        result = submitFiltered();
-        if (result < 0) return finish("Falha ao processar frame final: " + ffError(result), false);
+        ++pendingChunkFrames;
+        if (pendingChunkFrames >= framesPerChunk) {
+            result = flushVideoChunk();
+            if (result < 0) return finish("Falha ao processar lote final: " + ffError(result), false);
+        }
     }
     if (result != AVERROR(EAGAIN) && result != AVERROR_EOF)
         return finish("Falha ao drenar decoder: " + ffError(result), false);
+
+    result = flushVideoChunk();
+    if (result < 0) return finish("Falha ao finalizar lote de frames: " + ffError(result), false);
 
     result = av_buffersrc_add_frame_flags(source, nullptr, 0);
     if (result < 0 && result != AVERROR_EOF)
