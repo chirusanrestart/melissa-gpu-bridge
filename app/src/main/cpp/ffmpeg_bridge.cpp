@@ -562,3 +562,16 @@ Java_dev_melissa_gpubridge_MainActivity_nativeVideoProgress(JNIEnv* env, jobject
     const std::string result = progressJson();
     return env->NewStringUTF(result.c_str());
 }
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_melissa_gpubridge_GpuBridgeService_nativeVideoResize(
+    JNIEnv* env, jobject, jint inputFd, jstring outputPath, jint targetHeight
+) {
+    const char* path = env->GetStringUTFChars(outputPath, nullptr);
+    if (!path) return env->NewStringUTF("VIDEO BENCHMARK: FALHOU\\nCaminho de saída inválido.");
+    const std::string nativePath(path);
+    env->ReleaseStringUTFChars(outputPath, path);
+    const std::string result = resizeVideo(inputFd, nativePath, targetHeight);
+    return env->NewStringUTF(result.c_str());
+}
