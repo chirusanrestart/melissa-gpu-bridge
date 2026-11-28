@@ -79,6 +79,8 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
     double sourceFps = 30.0;
     std::int64_t totalFrames = 0;
     std::string failure;
+    std::string backendLabel = "Vulkan GPU";
+    std::string fallbackReason;
 
     auto cleanup = [&]() {
         av_frame_free(&decoded);
@@ -107,8 +109,11 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
         gEta.store(0.0);
         std::ostringstream summary;
         summary << "VIDEO BENCHMARK: CONCLUÍDO"
-                << "\nBackend: Vulkan GPU"
-                << "\nOperação: Resize"
+                << "\nBackend: " << backendLabel
+                << "\nOperação: Resize";
+        if (!fallbackReason.empty())
+            summary << "\nMotivo do fallback Vulkan: " << fallbackReason;
+        summary
                 << "\nQuadros processados: " << processed
                 << "\nResolução de saída: arquivo MP4"
                 << "\nFPS médio: " << gFps.load()
@@ -240,8 +245,59 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
         return finish("Falha ao conectar filtros: " + ffError(result), false);
 
     result = avfilter_graph_config(graph, nullptr);
-    if (result < 0)
-        return finish("Falha ao configurar pipeline Vulkan: " + ffError(result), false);
+    if (result < 0) {
+        const int vulkanConfigError = result;
+        if (vulkanConfigError != AVERROR(ENOSYS))
+            return finish("Falha ao configurar pipeline Vulkan: " + ffError(vulkanConfigError), false);
+
+        // Some Android Vulkan drivers expose compute but do not implement one
+        // of the image operations required by FFmpeg's scale_vulkan pipeline.
+        // Keep the Vulkan attempt, then fall back to FFmpeg's software scaler
+        // so the video operation remains usable without changing Vulkan Compute.
+        fallbackReason = ffError(vulkanConfigError);
+        avfilter_graph_free(&graph);
+        source = upload = scale = download = format = sink = nullptr;
+
+        graph = avfilter_graph_alloc();
+        if (!graph)
+            return finish("Vulkan indisponível (" + fallbackReason + ") e não foi possível criar o grafo de fallback.", false);
+
+        result = avfilter_graph_create_filter(&source, bufferFilter, "video_input", sourceArgs, nullptr, graph);
+        if (result < 0)
+            return finish("Falha ao criar entrada do fallback: " + ffError(result), false);
+
+        const AVFilter* softwareScaleFilter = avfilter_get_by_name("scale");
+        if (!softwareScaleFilter)
+            return finish("Filtro scale ausente; fallback de vídeo indisponível.", false);
+
+        char softwareScaleArgs[160]{};
+        std::snprintf(softwareScaleArgs, sizeof(softwareScaleArgs),
+                      "w=%d:h=%d:flags=bilinear", outputWidth, outputHeight);
+        result = avfilter_graph_create_filter(&scale, softwareScaleFilter, "software_resize",
+                                              softwareScaleArgs, nullptr, graph);
+        if (result < 0)
+            return finish("Falha ao criar escala de fallback: " + ffError(result), false);
+
+        result = avfilter_graph_create_filter(&format, formatFilter, "output_format",
+                                              "pix_fmts=yuv420p", nullptr, graph);
+        if (result < 0)
+            return finish("Falha ao criar formato do fallback: " + ffError(result), false);
+
+        result = avfilter_graph_create_filter(&sink, sinkFilter, "video_output", nullptr, nullptr, graph);
+        if (result < 0)
+            return finish("Falha ao criar saída do fallback: " + ffError(result), false);
+
+        if ((result = avfilter_link(source, 0, scale, 0)) < 0 ||
+            (result = avfilter_link(scale, 0, format, 0)) < 0 ||
+            (result = avfilter_link(format, 0, sink, 0)) < 0)
+            return finish("Falha ao conectar filtros do fallback: " + ffError(result), false);
+
+        result = avfilter_graph_config(graph, nullptr);
+        if (result < 0)
+            return finish("Vulkan falhou (" + fallbackReason + ") e o fallback de vídeo também falhou: " + ffError(result), false);
+
+        backendLabel = "CPU (fallback FFmpeg scale)";
+    }
 
     result = avformat_alloc_output_context2(&output, nullptr, "mp4", outputPath.c_str());
     if (result < 0 || !output)
