@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdint>
 #include <sstream>
@@ -113,8 +114,7 @@ std::string resizeVideo(int inputFd, const std::string& outputPath, int targetHe
                 << "\nOperação: Resize";
         if (!fallbackReason.empty())
             summary << "\nMotivo do fallback Vulkan: " << fallbackReason;
-        summary
-                << "\nQuadros processados: " << processed
+        summary << "\nQuadros processados: " << processed
                 << "\nResolução de saída: arquivo MP4"
                 << "\nFPS médio: " << gFps.load()
                 << "\nVelocidade média: " << gSpeed.load() << "x"
