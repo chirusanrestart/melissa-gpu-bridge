@@ -2,7 +2,7 @@ name: Android APK and Termux CLI
 
 on:
   push:
-    branches: [ main, fix/video-vulkan-enosys-fallback ]
+    branches: [ main, fix/video-vulkan-enosys-fallback, feature/termux-app-relay ]
   pull_request:
     branches: [ main, feature/ffmpeg-vulkan-native ]
   workflow_dispatch:
