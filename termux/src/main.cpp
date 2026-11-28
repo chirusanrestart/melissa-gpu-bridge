@@ -1,34 +1,15 @@
+#include "bridge_client.h"
 #include "cli_args.h"
-#include "gpu_core.h"
 
-#include <array>
 #include <iostream>
-#include <sstream>
 #include <string>
 
 namespace {
-
-constexpr std::array<std::uint32_t, 5> kBenchPresets{
-    256u, 4'096u, 65'536u, 262'144u, 1'048'576u
-};
-
-const char* commandName(mgpu::cli::Command command) {
-    using mgpu::cli::Command;
-    switch (command) {
-        case Command::Info: return "info";
-        case Command::Devices: return "devices";
-        case Command::Test: return "test";
-        case Command::Bench: return "bench";
-        case Command::Help: return "help";
-    }
-    return "unknown";
-}
 
 std::string jsonEscape(const std::string& input) {
     static constexpr char hex[] = "0123456789abcdef";
     std::string output;
     output.reserve(input.size() + 8);
-
     for (unsigned char character : input) {
         switch (character) {
             case '"': output += "\\\""; break;
@@ -48,44 +29,25 @@ std::string jsonEscape(const std::string& input) {
                 }
         }
     }
-
     return output;
-}
-
-bool isComputeSuccess(const std::string& output) {
-    return output.rfind("COMPUTE: SUCESSO", 0) == 0;
-}
-
-bool isInfoSuccess(const std::string& output) {
-    return output.find("Vulkan: disponível") != std::string::npos;
 }
 
 void printUsage(std::ostream& output) {
     output
-        << "Melissa GPU Bridge • Termux CLI\n"
+        << "Melissa GPU Bridge • Termux client\n"
         << "Uso:\n"
+        << "  mgpu pair TOKEN\n"
         << "  mgpu info [--json]\n"
         << "  mgpu devices [--json]\n"
         << "  mgpu test [1..1048576] [--json]\n"
         << "  mgpu bench [--json]\n"
-        << "  mgpu help\n";
+        << "  mgpu resize-video ENTRADA SAÍDA [ALTURA] [--json]\n";
 }
 
-int printJson(
-    bool success,
-    const char* command,
-    bool hasElementCount,
-    std::uint32_t elementCount,
-    const std::string& output
-) {
+int printJson(bool success, const char* command, const std::string& output) {
     std::cout << "{\"ok\":" << (success ? "true" : "false")
-              << ",\"command\":\"" << command << "\",\"element_count\":";
-    if (hasElementCount) {
-        std::cout << elementCount;
-    } else {
-        std::cout << "null";
-    }
-    std::cout << ",\"output\":\"" << jsonEscape(output) << "\"}\n";
+              << ",\"command\":\"" << command
+              << "\",\"output\":\"" << jsonEscape(output) << "\"}\n";
     return success ? 0 : 1;
 }
 
@@ -104,54 +66,60 @@ int main(int argc, const char* const argv[]) {
         return 0;
     }
 
-    std::string report;
-    bool success = false;
-    bool hasElementCount = false;
-    std::uint32_t elementCount = 0;
+    if (options.command == mgpu::cli::Command::Pair) {
+        std::string error;
+        if (!mgpu::bridge::saveToken(options.token, error)) {
+            std::cerr << "Falha ao parear: " << error << '\n';
+            return 1;
+        }
+        std::cout << "Token salvo com permissão privada em ~/.config/mgpu/token.\n";
+        return 0;
+    }
 
+    const std::string token = mgpu::bridge::loadToken();
+    if (token.empty()) {
+        std::cerr << "Este Termux ainda não está pareado. Abra o Melissa GPU Bridge, "
+                     "toque no cartão do token e execute:\n  mgpu pair TOKEN\n";
+        return 1;
+    }
+
+    mgpu::bridge::Operation operation = mgpu::bridge::Operation::Info;
+    const char* commandName = "info";
     switch (options.command) {
         case mgpu::cli::Command::Info:
+            operation = mgpu::bridge::Operation::Info;
+            commandName = "info";
+            break;
         case mgpu::cli::Command::Devices:
-            report = mgpu::gpuInfo();
-            success = isInfoSuccess(report);
+            operation = mgpu::bridge::Operation::Info;
+            commandName = "devices";
             break;
-
         case mgpu::cli::Command::Test:
-            hasElementCount = true;
-            elementCount = options.elementCount;
-            report = mgpu::computeTest(options.elementCount);
-            success = isComputeSuccess(report);
+            operation = mgpu::bridge::Operation::ComputeTest;
+            commandName = "test";
             break;
-
-        case mgpu::cli::Command::Bench: {
-            success = true;
-            std::ostringstream output;
-            for (std::uint32_t count : kBenchPresets) {
-                output << "=== " << count << " elementos ===\n";
-                const std::string result = mgpu::computeTest(count);
-                output << result << "\n\n";
-                if (!isComputeSuccess(result)) {
-                    success = false;
-                    break;
-                }
-            }
-            report = output.str();
+        case mgpu::cli::Command::Bench:
+            operation = mgpu::bridge::Operation::Bench;
+            commandName = "bench";
             break;
-        }
-
+        case mgpu::cli::Command::VideoResize:
+            operation = mgpu::bridge::Operation::VideoResize;
+            commandName = "resize-video";
+            break;
         case mgpu::cli::Command::Help:
-            printUsage(std::cout);
+        case mgpu::cli::Command::Pair:
             return 0;
     }
 
-    if (options.json) {
-        return printJson(success, commandName(options.command),
-                         hasElementCount, elementCount, report);
-    }
+    const mgpu::bridge::Response response = mgpu::bridge::request(
+        operation, token, options.elementCount,
+        options.inputPath, options.outputPath, options.targetHeight
+    );
 
-    std::cout << report;
-    if (report.empty() || report.back() != '\n') {
-        std::cout << '\n';
+    if (options.json) {
+        return printJson(response.ok, commandName, response.message);
     }
-    return success ? 0 : 1;
+    std::cout << response.message;
+    if (response.message.empty() || response.message.back() != '\n') std::cout << '\n';
+    return response.ok ? 0 : 1;
 }
