@@ -80,6 +80,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         render()
+        val serviceIntent = Intent(this, GpuBridgeService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
     }
 
     override fun onDestroy() {
@@ -170,6 +176,21 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(0xFFBDB6C8.toInt())
             setPadding(0, 6, 0, 24)
+        }
+        val pairingToken = GpuBridgeService.getOrCreateToken(this)
+        val bridgeStatus = TextView(this).apply {
+            text = "Servidor local do Termux: 127.0.0.1:" + GpuBridgeService.PORT +
+                "\nToque para copiar o token de pareamento:\n" + pairingToken
+            textSize = 12f
+            setTextColor(0xFFFFB6DC.toInt())
+            typeface = Typeface.MONOSPACE
+            setPadding(14, 14, 14, 14)
+            setBackgroundColor(0xFF24202D.toInt())
+            setOnClickListener {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Melissa GPU Bridge token", pairingToken))
+                android.widget.Toast.makeText(this@MainActivity, "Token copiado", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
         val info = TextView(this).apply {
             text = try { nativeGpuInfo() } catch (error: Throwable) {
@@ -348,6 +369,7 @@ class MainActivity : Activity() {
 
         root.addView(title)
         root.addView(subtitle)
+        root.addView(bridgeStatus)
         root.addView(info)
         root.addView(ffmpegButton)
         root.addView(ffmpegStatus)
